@@ -346,34 +346,6 @@ static size_t write_callback(void* contents, size_t size, size_t nmemb,
     return total;
 }
 
-/// Performs an HTTP GET request and returns the response body.
-/// Sets status_code to the HTTP status code.
-std::string http_get(const std::string& url, long& status_code) {
-    std::string response;
-    CURL* curl = curl_easy_init();
-    if (!curl) {
-        status_code = 0;
-        return "";
-    }
-
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_callback);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
-
-    CURLcode res = curl_easy_perform(curl);
-    if (res != CURLE_OK) {
-        curl_easy_cleanup(curl);
-        status_code = 0;
-        return "";
-    }
-
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
-    curl_easy_cleanup(curl);
-    return response;
-}
-
 /// Performs an HTTP POST request with JSON body and auth header.
 /// Sets status_code to the HTTP status code.
 std::string http_post_json(const std::string& url, const std::string& body,
@@ -538,8 +510,7 @@ int main() {
                 return response;
             }
 
-            // If URL provided, fetch the text content from it
-            std::string text_content = text;
+            // A URL is passed to Deepgram, which fetches it; this server never does.
             if (!url.empty()) {
                 // Validate URL format
                 if (!is_valid_url(url)) {
@@ -549,38 +520,22 @@ int main() {
                     response.set_header("Content-Type", "application/json");
                     return response;
                 }
-
-                long status_code = 0;
-                std::string fetched = http_get(url, status_code);
-                if (status_code == 0) {
-                    auto err = error_response("validation_error",
-                        "INVALID_URL", "Failed to fetch URL");
+            } else {
+                // Check for empty text
+                auto trimmed = text;
+                trimmed.erase(0, trimmed.find_first_not_of(" \t\n\r"));
+                trimmed.erase(trimmed.find_last_not_of(" \t\n\r") + 1);
+                if (trimmed.empty()) {
+                    auto err = error_response("validation_error", "EMPTY_TEXT",
+                        "Text content cannot be empty");
                     auto response = crow::response(400, err.dump());
                     response.set_header("Content-Type", "application/json");
                     return response;
                 }
-                if (status_code < 200 || status_code >= 300) {
-                    auto err = error_response("validation_error",
-                        "INVALID_URL",
-                        "Failed to fetch URL: HTTP " + std::to_string(status_code));
-                    auto response = crow::response(400, err.dump());
-                    response.set_header("Content-Type", "application/json");
-                    return response;
-                }
-                text_content = fetched;
             }
-
-            // Check for empty text
-            auto trimmed = text_content;
-            trimmed.erase(0, trimmed.find_first_not_of(" \t\n\r"));
-            trimmed.erase(trimmed.find_last_not_of(" \t\n\r") + 1);
-            if (trimmed.empty()) {
-                auto err = error_response("validation_error", "EMPTY_TEXT",
-                    "Text content cannot be empty");
-                auto response = crow::response(400, err.dump());
-                response.set_header("Content-Type", "application/json");
-                return response;
-            }
+            const std::string error_code = url.empty() ? "INVALID_TEXT" : "INVALID_URL";
+            const std::string error_message = url.empty()
+                ? "Failed to process text" : "Failed to process URL";
 
             // Extract query parameters for intelligence features
             const auto& params = req.url_params;
@@ -623,7 +578,11 @@ int main() {
 
             // Build request body for Deepgram
             json dg_body;
-            dg_body["text"] = text_content;
+            if (!url.empty()) {
+                dg_body["url"] = url;
+            } else {
+                dg_body["text"] = text;
+            }
 
             // Call Deepgram Read API
             long dg_status = 0;
@@ -631,8 +590,8 @@ int main() {
                 dg_url, dg_body.dump(), api_key, dg_status);
 
             if (dg_status == 0) {
-                auto err = error_response("processing_error", "INVALID_TEXT",
-                    "Failed to process text");
+                auto err = error_response("processing_error", error_code,
+                    error_message);
                 auto response = crow::response(400, err.dump());
                 response.set_header("Content-Type", "application/json");
                 return response;
@@ -642,8 +601,8 @@ int main() {
             if (dg_status < 200 || dg_status >= 300) {
                 std::cerr << "Deepgram API Error (status " << dg_status
                           << "): " << dg_response << std::endl;
-                auto err = error_response("processing_error", "INVALID_TEXT",
-                    "Failed to process text");
+                auto err = error_response("processing_error", error_code,
+                    error_message);
                 auto response = crow::response(400, err.dump());
                 response.set_header("Content-Type", "application/json");
                 return response;
