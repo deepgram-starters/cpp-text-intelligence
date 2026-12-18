@@ -601,8 +601,10 @@ int main() {
             if (dg_status < 200 || dg_status >= 300) {
                 std::cerr << "Deepgram API Error (status " << dg_status
                           << "): " << dg_response << std::endl;
+                auto dg_error = json::parse(dg_response, nullptr, false);
                 auto err = error_response("processing_error", error_code,
-                    error_message);
+                    dg_error.is_object() && dg_error.value("err_msg", json()).is_string()
+                        ? dg_error["err_msg"].get<std::string>() : error_message);
                 auto response = crow::response(400, err.dump());
                 response.set_header("Content-Type", "application/json");
                 return response;
